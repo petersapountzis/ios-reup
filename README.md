@@ -12,6 +12,9 @@ Keep a current app-data backup. An in-place update can interrupt a running app.
 
 ## Quick start
 
+For agent-assisted setup, follow [AGENTS.md](AGENTS.md) to check prerequisites,
+enroll the installed build and verify the first scheduled check.
+
 Use a Mac with full Xcode selected, a signed-in developer account, a working
 development identity in the login Keychain and a paired iPhone with Developer
 Mode enabled. Install your app once with Xcode. Enable wireless connectivity
@@ -20,7 +23,7 @@ and confirm the device appears when disconnected from USB.
 Build with Go 1.23 or later. Task is optional.
 
 ```sh
-go build -trimpath -o bin/ios-reup .
+go build -trimpath -o bin/ios-reup ./cmd/ios-reup
 xcrun devicectl list devices
 bin/ios-reup add "/path/to/Your.app" DEVICE_UDID
 bin/ios-reup check

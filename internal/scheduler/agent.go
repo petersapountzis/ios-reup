@@ -1,24 +1,26 @@
-package main
+package scheduler
 
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/petersapountzis/ios-reup/internal/tool"
 	"howett.net/plist"
 )
 
 const label = "local.ios-reup.hourly"
 
-func agent(home string, enable bool) error {
+func Configure(home, root string, enable bool) error {
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
-	folder := join(home, "Library", "LaunchAgents")
+	folder := filepath.Join(home, "Library", "LaunchAgents")
 	if err := os.MkdirAll(folder, 0700); err != nil {
 		return err
 	}
-	file := join(folder, label+".plist")
-	if _, err := command("launchctl", "print", domain+"/"+label); err == nil {
-		if _, err = command("launchctl", "bootout", domain+"/"+label); err != nil {
+	file := filepath.Join(folder, label+".plist")
+	if _, err := tool.Run("launchctl", "print", domain+"/"+label); err == nil {
+		if _, err = tool.Run("launchctl", "bootout", domain+"/"+label); err != nil {
 			return err
 		}
 	}
@@ -33,9 +35,9 @@ func agent(home string, enable bool) error {
 	if err != nil {
 		return err
 	}
-	dest := join(root, "ios-reup")
+	dest := filepath.Join(root, "ios-reup")
 	if exe != dest {
-		if _, err = command("ditto", exe, dest+".new"); err != nil {
+		if _, err = tool.Run("ditto", exe, dest+".new"); err != nil {
 			return err
 		}
 		if err = os.Rename(dest+".new", dest); err != nil {
@@ -49,15 +51,15 @@ func agent(home string, enable bool) error {
 	if err = os.WriteFile(file, data, 0600); err != nil {
 		return err
 	}
-	if _, err = command("launchctl", "bootstrap", domain, file); err != nil {
+	if _, err = tool.Run("launchctl", "bootstrap", domain, file); err != nil {
 		return err
 	}
-	fmt.Println("Hourly checks enabled. Log:", join(root, "agent.log"))
+	fmt.Println("Hourly checks enabled. Log:", filepath.Join(root, "agent.log"))
 	return nil
 }
 
-func tick() error {
-	path := join(root, "agent.log")
+func Tick(root string, check func() error) error {
+	path := filepath.Join(root, "agent.log")
 	if stat, err := os.Stat(path); err == nil && stat.Size() > 256*1024 {
 		if err = os.Rename(path, path+".old"); err != nil {
 			return err
@@ -72,10 +74,16 @@ func tick() error {
 	os.Stdout = f
 	defer func() { os.Stdout = stdout }()
 	fmt.Println(time.Now().Format(time.RFC3339))
-	if err = each("run"); err != nil {
+	if err = check(); err != nil {
 		fmt.Println("Check failed, retry next hour:", err)
 		return err
 	}
 	fmt.Println("Check complete")
 	return nil
+}
+
+func Loaded() bool {
+	service := fmt.Sprintf("gui/%d/%s", os.Getuid(), label)
+	_, err := tool.Run("launchctl", "print", service)
+	return err == nil
 }

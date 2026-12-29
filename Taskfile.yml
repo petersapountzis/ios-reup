@@ -2,7 +2,7 @@ version: '3'
 tasks:
   build:
     cmds:
-      - go build -trimpath -o bin/ios-reup .
+      - go build -trimpath -o bin/ios-reup ./cmd/ios-reup
   test:
     cmds:
       - go test ./...

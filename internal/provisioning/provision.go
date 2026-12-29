@@ -1,15 +1,18 @@
-package main
+package provisioning
 
 import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
-	"time"
+
+	"github.com/petersapountzis/ios-reup/internal/signing"
+	"github.com/petersapountzis/ios-reup/internal/tool"
 )
 
 // Only identifiers validated during inspection enter the empty project.
-func project(ts []target) string {
+func project(ts []signing.Target) string {
 	var refs, objects strings.Builder
 	for n, t := range ts {
 		fmt.Fprintf(&refs, "T%d,", n)
@@ -31,7 +34,7 @@ func project(ts []target) string {
 
 // On interruption keep displaced profiles outside the disposable workspace.
 // Never overwrite a file another Xcode process has created.
-func restore(cache, hold string) error {
+func Restore(cache, hold string) error {
 	entries, err := os.ReadDir(hold)
 	if os.IsNotExist(err) {
 		return nil
@@ -40,7 +43,7 @@ func restore(cache, hold string) error {
 		return err
 	}
 	for _, f := range entries {
-		src, dst := join(hold, f.Name()), join(cache, f.Name())
+		src, dst := filepath.Join(hold, f.Name()), filepath.Join(cache, f.Name())
 		if err = os.Link(src, dst); err != nil && !os.IsExist(err) {
 			return err
 		}
@@ -51,12 +54,12 @@ func restore(cache, hold string) error {
 	return os.Remove(hold)
 }
 
-func provision(work, device string, ts []target) (err error) {
-	proj := join(work, "Profiles.xcodeproj")
+func Generate(run tool.Runner, cache, hold, work, device string, ts []signing.Target) (err error) {
+	proj := filepath.Join(work, "Profiles.xcodeproj")
 	if err = os.Mkdir(proj, 0700); err != nil {
 		return err
 	}
-	if err = os.WriteFile(join(proj, "project.pbxproj"), []byte(project(ts)), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(proj, "project.pbxproj"), []byte(project(ts)), 0600); err != nil {
 		return err
 	}
 	files, err := os.ReadDir(cache)
@@ -71,7 +74,7 @@ func provision(work, device string, ts []target) (err error) {
 		return err
 	}
 	defer func() {
-		if e := restore(cache, hold); e != nil {
+		if e := Restore(cache, hold); e != nil {
 			err = fmt.Errorf("restore cached profiles from %s: %w", hold, e)
 		}
 	}()
@@ -79,26 +82,26 @@ func provision(work, device string, ts []target) (err error) {
 		if !f.Type().IsRegular() || !strings.HasSuffix(f.Name(), ".mobileprovision") {
 			continue
 		}
-		path := join(cache, f.Name())
-		p, e := readProfile(path)
+		path := filepath.Join(cache, f.Name())
+		p, e := signing.ReadProfile(run, path)
 		if e != nil {
 			continue
 		}
 		for _, t := range ts {
-			if p.matches(t.Profile.TeamIdentifier[0], t.Info.CFBundleIdentifier, device) {
-				if err = os.Rename(path, join(hold, f.Name())); err != nil {
+			if p.Matches(t.Profile.TeamIdentifier[0], t.Info.CFBundleIdentifier, device) {
+				if err = os.Rename(path, filepath.Join(hold, f.Name())); err != nil {
 					return err
 				}
 				break
 			}
 		}
 	}
-	_, err = command("xcodebuild", "-quiet", "-project", proj, "-alltargets", "-configuration", "Release", "-sdk", "iphoneos", "-allowProvisioningUpdates", "SYMROOT="+join(work, "products"), "OBJROOT="+join(work, "objects"), "build")
+	_, err = run("xcodebuild", "-quiet", "-project", proj, "-alltargets", "-configuration", "Release", "-sdk", "iphoneos", "-allowProvisioningUpdates", "SYMROOT="+filepath.Join(work, "products"), "OBJROOT="+filepath.Join(work, "objects"), "build")
 	// Remove only cache additions byte-identical to this empty project's output.
 	for n := range ts {
-		path := join(work, "products", "Release-iphoneos", fmt.Sprintf("Target%d.app", n), embedded)
-		p, e := readProfile(path)
-		if e != nil || !validID.MatchString(p.UUID) {
+		path := filepath.Join(work, "products", "Release-iphoneos", fmt.Sprintf("Target%d.app", n), signing.Embedded)
+		p, e := signing.ReadProfile(run, path)
+		if e != nil || !signing.ValidID(p.UUID) {
 			continue
 		}
 		name := strings.ToLower(p.UUID) + ".mobileprovision"
@@ -109,7 +112,7 @@ func provision(work, device string, ts []target) (err error) {
 		if e != nil {
 			continue
 		}
-		added := join(cache, name)
+		added := filepath.Join(cache, name)
 		b, e := os.ReadFile(added)
 		if e == nil && bytes.Equal(a, b) {
 			if e = os.Remove(added); e != nil {
@@ -118,43 +121,4 @@ func provision(work, device string, ts []target) (err error) {
 		}
 	}
 	return err
-}
-
-func earliest(ts []target) time.Time {
-	expiry := ts[0].Profile.ExpirationDate
-	for _, t := range ts[1:] {
-		if t.Profile.ExpirationDate.Before(expiry) {
-			expiry = t.Profile.ExpirationDate
-		}
-	}
-	return expiry
-}
-
-func prepare(dir, device string, ts []target) (time.Time, error) {
-	var zero time.Time
-	work, err := os.MkdirTemp(dir, "work-")
-	if err != nil {
-		return zero, err
-	}
-	defer os.RemoveAll(work)
-	if err = provision(work, device, ts); err != nil {
-		return zero, err
-	}
-	dst := join(work, "Candidate.app")
-	if err = resign(work, join(dir, "Current.app"), dst, device, ts); err != nil {
-		return zero, err
-	}
-	next, err := inspect(dst, device)
-	if err != nil {
-		return zero, err
-	}
-	if len(ts) != len(next) {
-		return zero, fmt.Errorf("target count changed")
-	}
-	for i, t := range ts {
-		if next[i].Info != t.Info || next[i].Rel != t.Rel || !compatible(t.Profile, next[i].Profile, device, time.Now()) {
-			return zero, fmt.Errorf("verification failed for %s", t.Info.CFBundleIdentifier)
-		}
-	}
-	return earliest(next), os.Rename(dst, join(dir, "Pending.app"))
 }
