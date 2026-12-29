@@ -1,0 +1,13 @@
+version: '3'
+tasks:
+  build:
+    cmds:
+      - go build -trimpath -o bin/ios-reup .
+  test:
+    cmds:
+      - go test ./...
+      - go vet ./...
+  status:
+    deps: [build]
+    cmds:
+      - bin/ios-reup status

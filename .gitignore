@@ -1,0 +1,9 @@
+.DS_Store
+*.mobileprovision
+*.app/
+*.ipa
+*.p12
+*.cer
+*.log
+.env*
+/bin/
